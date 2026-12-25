@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Moth to Moon</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#171436}
+canvas{display:block;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none}
+button{position:fixed;top:calc(10px + env(safe-area-inset-top));right:10px;font:600 14px system-ui;color:#fff;background:#ffffff22;border:0;border-radius:20px;padding:9px 14px}
+</style></head><body>
+<canvas id="c"></canvas><button id="m">Sound on</button>
+<script>
+const cv=document.getElementById('c'),g=cv.getContext('2d'),mute=document.getElementById('m');
+const W=400,GOAL=30,R=34,TAU=Math.PI*2;
+const SKINS=[['#f6ead0',0],['#ff9fb2',15],['#8ff0c8',40],['#9fc4ff',90]];
+let cw,ch,s,ox,H;
+let save={best:0,flies:0,skin:0};
+let sdk=null,playing=false,muted=false,ac=null;
+// Set to true only after CrazyGames selects the game for Full Launch (ads are off in Basic Launch)
+const ADS=false;
+let cgMute=false,adOn=false,revived=false,user=null,avatar=null;
+const read=st=>{try{return JSON.parse(st.getItem('moth'))}catch(e){return null}};
+Object.assign(save,read({getItem:k=>localStorage.getItem(k)})||{});
+const store=()=>{const v=JSON.stringify(save);
+  if(sdk)try{sdk.data.setItem('moth',v);return}catch(e){}
+  try{localStorage.setItem('moth',v)}catch(e){}};
+const call=(n,...a)=>{try{sdk&&sdk.game[n](...a)}catch(e){}};
+const label=()=>mute.textContent=muted||cgMute?'Sound off':'Sound on';
+function loadSave(){const d=sdk&&read(sdk.data);if(d)Object.assign(save,d);else store()}
+function setUser(u){user=u;avatar=null;if(u&&u.profilePictureUrl){avatar=new Image();avatar.src=u.profilePictureUrl}}
+
+// CrazyGames SDK: the game still runs if it is blocked or unavailable
+const tag=document.createElement('script');
+tag.src='https://sdk.crazygames.com/crazygames-sdk-v3.js';
+tag.onload=async()=>{try{
+  await CrazyGames.SDK.init();
+  if(CrazyGames.SDK.environment==='disabled')return;
+  sdk=CrazyGames.SDK;
+  call('loadingStart');
+  loadSave();
+  try{const apply=o=>{cgMute=!!o.muteAudio;label()};apply(sdk.game.settings);sdk.game.addSettingsChangeListener(apply)}catch(e){}
+  try{sdk.user.addAuthListener(u=>{setUser(u);loadSave()});setUser(await sdk.user.getUser())}catch(e){}
+  call('loadingStop');
+  if(save.pct)call('reportGameCompletedPercentage',save.pct);
+  if(playing)call('gameplayStart');
+}catch(e){}};
+function ad(type,done,fail){
+  if(!ADS||!sdk)return fail();
+  adOn=true;setPlaying(false);
+  const end=f=>()=>{adOn=false;f()};
+  try{sdk.ad.requestAd(type,{adStarted:()=>{},adFinished:end(done),adError:end(fail)})}catch(e){end(fail)()}
+}
+const canRevive=()=>ADS&&sdk&&!revived&&hops>0;
+function revive(){revived=true;moth.time=0;moth.r=R;moth.trail=[];state='orbit'}
+function setPlaying(v){if(v===playing)return;playing=v;try{sdk&&sdk.game[v?'gameplayStart':'gameplayStop']()}catch(e){}}
+
+function beep(f,d=.12,type='sine',vol=.12,delay=0){
+  if(muted||cgMute||adOn||!ac)return;
+  const o=ac.createOscillator(),a=ac.createGain(),t=ac.currentTime+delay;
+  o.type=type;o.frequency.value=f;a.gain.setValueAtTime(vol,t);a.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(a).connect(ac.destination);o.start(t);o.stop(t+d);
+}
+mute.onclick=()=>{muted=!muted;label();mute.blur()};
+
+function size(){
+  const d=Math.min(devicePixelRatio||1,2);
+  cw=innerWidth;ch=innerHeight;cv.width=cw*d;cv.height=ch*d;g.setTransform(d,0,0,d,0,0);
+  s=Math.min(cw/W,ch/640);ox=(cw-W*s)/2;H=ch/s;
+}
+addEventListener('resize',size);size();
+
+let L,moth,cam,state,score,hops,combo,parts,t=0,shake=0,msg='',msgT=0,overT=0,won;
+const stars=Array.from({length:90},()=>[Math.random(),Math.random(),Math.random()]);
+const rnd=(a,b)=>a+Math.random()*(b-a);
+function addLamp(){
+  const i=L.length,p=L[i-1];
+  let x=rnd(65,335);
+  if(Math.abs(x-p.x)<70)x=p.x<200?p.x+rnd(80,150):p.x-rnd(80,150);
+  const y=p.y-rnd(155,200);
+  L.push({i,x,x0:x,y,move:i>12&&i!==GOAL&&i%3===0?rnd(30,55):0,ph:rnd(0,TAU),
+    fly:{x:(x+p.x)/2+rnd(-35,35),y:(y+p.y)/2,got:false}});
+}
+function reset(){
+  L=[{i:0,x:200,x0:200,y:0,move:0}];
+  while(L.length<6)addLamp();
+  moth={x:234,y:0,vx:0,vy:0,a:0,dir:-1,r:R,at:0,time:0,air:0,trail:[]};
+  cam=-H*.68;state='orbit';score=0;hops=0;combo=0;parts=[];won=false;revived=false;msg='';
+}
+function burst(x,y,col,n){for(let i=0;i<n;i++){const a=rnd(0,TAU),v=rnd(30,190);parts.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,l:1,col})}}
+const fuse=i=>i<6||i===GOAL?0:Math.max(3.5,8-i*.1);
+const catchR=()=>Math.max(36,46-hops*.4);
+
+function tap(px,py){
+  if(adOn)return;
+  if(!ac)try{ac=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}
+  if(ac&&ac.state==='suspended')ac.resume();
+  if(state==='over'){
+    if(t-overT<.5)return;
+    const x=(px-ox)/s,y=py/s;
+    if(px!==undefined&&Math.abs(y-(H*.5+95))<28){
+      const k=Math.floor((x-80)/60);
+      if(k>=0&&k<4){if(save.flies>=SKINS[k][1]){save.skin=k;store()}return}
+    }
+    if(canRevive()&&px!==undefined&&Math.abs(y-(H*.5+185))<22){ad('rewarded',revive,()=>{});return}
+    ad('midgame',reset,reset);return;
+  }
+  if(state==='win'){if(t-overT>1){state='orbit';setPlaying(true)}return}
+  if(state!=='orbit')return;
+  const v=520;
+  moth.vx=-Math.sin(moth.a)*moth.dir*v;moth.vy=Math.cos(moth.a)*moth.dir*v;
+  moth.air=0;state='fly';setPlaying(true);beep(330,.1,'triangle');
+}
+cv.addEventListener('pointerdown',e=>{e.preventDefault();tap(e.clientX,e.clientY)});
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();if(!e.repeat)tap()}});
+addEventListener('contextmenu',e=>e.preventDefault());
+
+function die(){
+  state='over';overT=t;shake=10;setPlaying(false);
+  save.best=Math.max(save.best,score);store();
+  beep(160,.4,'sawtooth',.1);beep(100,.5,'sawtooth',.1,.12);
+}
+function land(l){
+  const rx=moth.x-l.x,ry=moth.y-l.y;
+  moth.dir=rx*moth.vy-ry*moth.vx>0?1:-1;
+  moth.a=Math.atan2(ry,rx);moth.r=Math.hypot(rx,ry);
+  const quick=moth.time<1.8;moth.at=l.i;moth.time=0;state='orbit';
+  if(l.i<=hops)return;
+  combo=quick?Math.min(combo+1,5):1;hops=l.i;score+=combo;
+  const pct=Math.min(100,Math.round(hops/GOAL*100));
+  if(pct>(save.pct||0)){save.pct=pct;store();call('reportGameCompletedPercentage',pct)}
+  msg=combo>1?'Quick! +'+combo:'+1';msgT=1;
+  beep(440*Math.pow(1.122,combo),.18);beep(660*Math.pow(1.122,combo),.25,'sine',.08,.07);
+  burst(l.x,l.y,'#ffc45c',18);
+  while(L.length<hops+6)addLamp();
+  if(hops===GOAL&&!won){
+    won=true;state='win';overT=t;setPlaying(false);
+    [523,659,784,1047].forEach((f,i)=>beep(f,.4,'sine',.12,i*.13));
+    burst(l.x,l.y,'#fff6c9',90);call('happytime');
+  }
+}
+function update(dt){
+  t+=dt;msgT-=dt;shake*=.88;
+  for(const l of L)if(l.move)l.x=l.x0+Math.sin(t*1.4+l.ph)*l.move;
+  const l=L[moth.at];
+  if(state==='orbit'||state==='win'){
+    moth.a+=moth.dir*Math.min(4.6,3+hops*.05)*dt;
+    moth.r+=(R-moth.r)*Math.min(1,dt*10);
+    moth.x=l.x+Math.cos(moth.a)*moth.r;moth.y=l.y+Math.sin(moth.a)*moth.r;
+    if(state==='orbit'){moth.time+=dt;if(fuse(moth.at)&&moth.time>fuse(moth.at))die()}
+  }else if(state==='fly'){
+    moth.air+=dt;
+    for(let k=0;k<4&&state==='fly';k++){
+      moth.x+=moth.vx*dt/4;moth.y+=moth.vy*dt/4;
+      if(moth.x<10||moth.x>W-10){moth.x=Math.max(10,Math.min(W-10,moth.x));moth.vx*=-1;beep(220,.06)}
+      for(let i=Math.max(0,moth.at-1);i<L.length;i++){
+        const n=L[i];
+        if(i!==moth.at&&Math.hypot(moth.x-n.x,moth.y-n.y)<(i===GOAL?60:catchR())){land(n);break}
+      }
+      for(const n of L){const f=n.fly;
+        if(f&&!f.got&&Math.hypot(moth.x-f.x,moth.y-f.y)<22){f.got=true;save.flies++;score++;store();beep(1200,.1);burst(f.x,f.y,'#d8ff6a',8)}}
+    }
+    if(state==='fly'&&(moth.air>1.4||moth.y>cam+H+30))die();
+  }
+  moth.trail.push([moth.x,moth.y]);if(moth.trail.length>14)moth.trail.shift();
+  cam+=(L[moth.at].y-H*.68-cam)*Math.min(1,dt*5);
+  for(const p of parts){p.x+=p.vx*dt;p.y+=p.vy*dt;p.l-=dt*1.4}
+  parts=parts.filter(p=>p.l>0);
+}
+function dot(x,y,r,col){g.fillStyle=col;g.beginPath();g.arc(x,y,r,0,TAU);g.fill()}
+function glow(x,y,r,col){const q=g.createRadialGradient(x,y,0,x,y,r);q.addColorStop(0,col);q.addColorStop(1,'transparent');dot(x,y,r,q)}
+function text(str,x,y,px,col='#fff'){g.font='800 '+px+'px ui-rounded,system-ui,sans-serif';g.textAlign='center';g.fillStyle=col;g.fillText(str,x,y)}
+function guide(){
+  let x=moth.x,y=moth.y,vx=-Math.sin(moth.a)*moth.dir,vy=Math.cos(moth.a)*moth.dir;
+  const n=L[moth.at+1],pts=[];let hit=false;
+  for(let i=1;i<=34;i++){
+    x+=vx*10;y+=vy*10;if(x<10||x>W-10)vx*=-1;
+    pts.push([x,y]);if(Math.hypot(x-n.x,y-n.y)<catchR()-4){hit=true;break}
+  }
+  const easy=hops<4;
+  pts.slice(0,easy?34:5).forEach((p,i)=>{if(i%2)dot(p[0],p[1],easy&&hit?4:2.5,easy&&hit?'#7dffb0':'#ffffff88')});
+}
+function mothDraw(x,y,col,flap){
+  const w=8+Math.sin(flap)*3;
+  g.fillStyle=col;
+  for(const d of[-1,1]){g.beginPath();g.ellipse(x+d*w*.8,y-2,w,6,d*-.5,0,TAU);g.fill();g.beginPath();g.ellipse(x+d*6,y+5,5,4,d*.5,0,TAU);g.fill()}
+  dot(x,y,4,'#4a3558');dot(x,y-5,3,'#4a3558');
+}
+function draw(){
+  const sky=g.createLinearGradient(0,0,0,ch),up=Math.min(1,hops/GOAL);
+  sky.addColorStop(0,'#171436');sky.addColorStop(1,`rgb(${92-up*55},${52-up*20},${112-up*30})`);
+  g.fillStyle=sky;g.fillRect(0,0,cw,ch);
+  for(const[a,b,c]of stars)dot(a*cw,((b*ch-cam*s*c*.2)%ch+ch)%ch,c*1.6,'#ffffff77');
+  g.save();g.translate(ox+rnd(-shake,shake),rnd(-shake,shake));g.scale(s,s);g.translate(0,-cam);
+  for(const l of L){
+    if(l.y<cam-90||l.y>cam+H+90)continue;
+    const f=fuse(l.i),left=l.i===moth.at&&f&&state==='orbit'?1-moth.time/f:1;
+    if(l.i===GOAL){glow(l.x,l.y,110,'#fff3b066');dot(l.x,l.y,26,'#fff3c4');dot(l.x-8,l.y-6,6,'#e8d89a');dot(l.x+9,l.y+8,4,'#e8d89a')}
+    else{
+      glow(l.x,l.y,30+40*left,l.i<=hops?'#ffb04755':'#ff8a5c44');
+      g.fillStyle='#2b1d3d';g.fillRect(l.x-10,l.y-17,20,5);g.fillRect(l.x-10,l.y+13,20,5);
+      g.fillStyle=left<.3&&Math.sin(t*20)>0?'#8a4a3a':'#ffb347';g.beginPath();g.ellipse(l.x,l.y,13,15,0,0,TAU);g.fill();
+      dot(l.x,l.y+3,5,'#fff1a8');
+      if(left<1){g.strokeStyle=left<.3?'#ff6b6b':'#ffd98a';g.lineWidth=3;g.beginPath();g.arc(l.x,l.y,23,-TAU/4,-TAU/4+TAU*left);g.stroke()}
+    }
+    const fl=l.fly;
+    if(fl&&!fl.got){const y=fl.y+Math.sin(t*3+l.i)*4;glow(fl.x,y,16,'#d8ff6a99');dot(fl.x,y,3,'#f4ffc2')}
+  }
+  if(state==='orbit')guide();
+  moth.trail.forEach((p,i)=>dot(p[0],p[1],i*.25,SKINS[save.skin][0]+'44'));
+  if(state!=='over')mothDraw(moth.x,moth.y,SKINS[save.skin][0],t*30);
+  for(const p of parts){g.globalAlpha=Math.max(0,p.l);dot(p.x,p.y,3,p.col)}
+  g.globalAlpha=1;
+  if(msgT>0)text(msg,L[moth.at].x,L[moth.at].y-52-(1-msgT)*20,18,'#ffe29a');
+  g.translate(0,cam);
+  if(state!=='over')text(score,200,52,40);
+  if(state!=='over'){g.fillStyle='#ffffff22';g.fillRect(120,66,160,6);g.fillStyle='#fff3c4';g.fillRect(120,66,160*up,6);dot(288,69,7,'#fff3c4')}
+  if(hops<2&&state==='orbit'){text('Tap when the line turns green',200,H-70,19);dot(200,H-40,9+Math.sin(t*6)*3,'#fff')}
+  if(state==='over'){
+    g.fillStyle='#120e2bdd';g.fillRect(-ox/s,0,cw/s,H);
+    const m=H*.5;
+    text(score,200,m-85,72,'#ffe29a');text('Best '+save.best,200,m-48,20);
+    text(won?'You reached the Moon!':(GOAL-hops)+' lanterns to the Moon',200,m-10,20);
+    text('Tap to fly again',200,m+40,28,'#7dffb0');
+    SKINS.forEach(([col,need],k)=>{const x=110+k*60,y=m+95,open=save.flies>=need;
+      if(k===save.skin)dot(x,y,26,'#ffffff33');
+      mothDraw(x,y,open?col:'#55506e',0);if(!open)text(need,x,y+36,13,'#d8ff6a')});
+    text('Fireflies collected: '+save.flies,200,m+160,15,'#d8ff6a');
+    if(canRevive())text('▶ Watch an ad to continue',200,m+190,18,'#ffe29a');
+    if(user){text(user.username,200,34,15);if(avatar&&avatar.complete&&avatar.naturalWidth)g.drawImage(avatar,184,44,32,32)}
+  }
+  if(state==='win'){text('You reached the Moon!',200,H*.3,30,'#fff3c4');text('Tap to keep flying',200,H*.3+34,19)}
+  g.restore();
+}
+let last;
+function frame(now){
+  const dt=Math.min(.033,(now-(last||now))/1000);last=now;
+  if(!document.hidden){if(!adOn)update(dt);draw()}
+  requestAnimationFrame(frame);
+}
+reset();requestAnimationFrame(frame);
+</script></body></html>
